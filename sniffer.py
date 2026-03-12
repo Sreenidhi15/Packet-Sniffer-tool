@@ -2,20 +2,16 @@ import socket
 import struct
 import textwrap
 
-# ─────────────────────────────────────────
-#  ETHERNET
-# ─────────────────────────────────────────
+# ETHERNET
 
 def ethernet_frame(data):
     dst_mac, src_mac, proto = struct.unpack('! 6s 6s H', data[:14])
-    return get_mac(dst_mac), get_mac(src_mac), socket.ntohs(proto), data[14:]
+    return get_mac(dst_mac), get_mac(src_mac), proto, data[14:]
 
 def get_mac(raw):
     return ':'.join('{:02x}'.format(b) for b in raw).upper()
 
-# ─────────────────────────────────────────
-#  IPv4
-# ─────────────────────────────────────────
+# IPv4
 
 def ipv4_packet(data):
     version_ihl = data[0]
@@ -27,9 +23,7 @@ def ipv4_packet(data):
 def ipv4_str(addr):
     return '.'.join(map(str, addr))
 
-# ─────────────────────────────────────────
-#  IPv6
-# ─────────────────────────────────────────
+# IPv6
 
 def ipv6_packet(data):
     vtf, payload_len, next_header, hop_limit = struct.unpack('! I H B B', data[:8])
@@ -43,9 +37,7 @@ def ipv6_packet(data):
 def ipv6_str(addr):
     return ':'.join('{:02x}{:02x}'.format(addr[i], addr[i+1]) for i in range(0, 16, 2))
 
-# ─────────────────────────────────────────
-#  ARP
-# ─────────────────────────────────────────
+# ARP
 
 def arp_packet(data):
     hw_type, proto_type, hw_size, proto_size, opcode = struct.unpack('! H H B B H', data[:8])
@@ -56,9 +48,7 @@ def arp_packet(data):
     op_str = 'Request' if opcode == 1 else 'Reply' if opcode == 2 else f'Unknown({opcode})'
     return op_str, sender_mac, sender_ip, target_mac, target_ip
 
-# ─────────────────────────────────────────
-#  ICMP (v4)
-# ─────────────────────────────────────────
+# ICMP
 
 ICMP_TYPES = {
     0:  'Echo Reply',
@@ -74,9 +64,7 @@ def icmp_packet(data):
     type_str = ICMP_TYPES.get(icmp_type, f'Type {icmp_type}')
     return icmp_type, type_str, code, checksum, data[4:]
 
-# ─────────────────────────────────────────
-#  ICMPv6
-# ─────────────────────────────────────────
+# ICMPv6
 
 ICMPV6_TYPES = {
     1:   'Destination Unreachable',
@@ -96,9 +84,7 @@ def icmpv6_packet(data):
     type_str = ICMPV6_TYPES.get(icmp_type, f'Type {icmp_type}')
     return icmp_type, type_str, code, checksum, data[4:]
 
-# ─────────────────────────────────────────
-#  TCP
-# ─────────────────────────────────────────
+# TCP
 
 def tcp_segment(data):
     src_port, dst_port, seq, ack, offset_flags = struct.unpack('! H H L L H', data[:14])
@@ -114,17 +100,13 @@ def tcp_segment(data):
     flag_str = ' '.join(f for f, v in flags.items() if v) or 'NONE'
     return src_port, dst_port, seq, ack, flag_str, data[offset:]
 
-# ─────────────────────────────────────────
-#  UDP
-# ─────────────────────────────────────────
+# UDP
 
 def udp_segment(data):
     src_port, dst_port, length = struct.unpack('! H H H', data[:6])
     return src_port, dst_port, length, data[8:]
 
-# ─────────────────────────────────────────
-#  HELPERS
-# ─────────────────────────────────────────
+# HELPERS
 
 def fmt(prefix, data, size=80):
     size -= len(prefix)
@@ -170,14 +152,12 @@ def handle_transport(proto, data, indent='\t\t'):
     else:
         print(f'{indent}- Protocol {proto}: (unsupported, {len(data)} bytes)')
 
-# ─────────────────────────────────────────
-#  MAIN
-# ─────────────────────────────────────────
+# MAIN
 
 def main():
     print("Packet Sniffer Started -- Press Ctrl+C to stop\n")
     sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(3))
-    sock.bind(("eth0", 0))  # Bind to real network interface
+    sock.bind(("eth0", 0))
 
     try:
         while True:
