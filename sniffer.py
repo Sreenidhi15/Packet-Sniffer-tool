@@ -2,98 +2,200 @@ import socket
 import struct
 import textwrap
 
-# Unpack Ethernet Frame
-def ethernetFrame(data):
-    destinationMAC, sourceMAC, ethernetProtocol = struct.unpack('! 6s 6s H', data[:14])
-    return getMacAddr(destinationMAC), getMacAddr(sourceMAC), socket.htons(ethernetProtocol), data[14:]
+# ETHERNET
 
-# Return Formatted MAC Address
-def getMacAddr(rawMacAddr):
-    mac_string = map('{:02x}'.format, rawMacAddr)
-    return ':'.join(mac_string).upper()
+def ethernet_frame(data):
+    dst_mac, src_mac, proto = struct.unpack('! 6s 6s H', data[:14])
+    return get_mac(dst_mac), get_mac(src_mac), socket.ntohs(proto), data[14:]
 
-# Unpack IPv4 packet
+def get_mac(raw):
+    return ':'.join('{:02x}'.format(b) for b in raw).upper()
+
+# IPv4
+
 def ipv4_packet(data):
-    version_header_length = data[0]
-    version = version_header_length >> 4
-    header_length = (version_header_length & 15) * 4
-    ttl, proto, srcIP, destIP = struct.unpack('! 8x B B 2x 4s 4s', data[:20])
-    return version, header_length, ttl, proto, ipv4(srcIP), ipv4(destIP), data[header_length:]
+    version_ihl = data[0]
+    version = version_ihl >> 4
+    ihl = (version_ihl & 15) * 4
+    ttl, proto, src, dst = struct.unpack('! 8x B B 2x 4s 4s', data[:20])
+    return version, ihl, ttl, proto, ipv4_str(src), ipv4_str(dst), data[ihl:]
 
-# Return properly formatted IPv4 address
-def ipv4(addr):
+def ipv4_str(addr):
     return '.'.join(map(str, addr))
 
-# Unpack ICMP Packet
+# IPv6
+
+def ipv6_packet(data):
+    vtf, payload_len, next_header, hop_limit = struct.unpack('! I H B B', data[:8])
+    version = (vtf >> 28) & 0xF
+    traffic_class = (vtf >> 20) & 0xFF
+    flow_label = vtf & 0xFFFFF
+    src = ipv6_str(data[8:24])
+    dst = ipv6_str(data[24:40])
+    return version, traffic_class, flow_label, payload_len, next_header, hop_limit, src, dst, data[40:]
+
+def ipv6_str(addr):
+    return ':'.join('{:02x}{:02x}'.format(addr[i], addr[i+1]) for i in range(0, 16, 2))
+
+# ARP
+
+def arp_packet(data):
+    hw_type, proto_type, hw_size, proto_size, opcode = struct.unpack('! H H B B H', data[:8])
+    sender_mac = get_mac(data[8:14])
+    sender_ip  = ipv4_str(data[14:18])
+    target_mac = get_mac(data[18:24])
+    target_ip  = ipv4_str(data[24:28])
+    op_str = 'Request' if opcode == 1 else 'Reply' if opcode == 2 else f'Unknown({opcode})'
+    return op_str, sender_mac, sender_ip, target_mac, target_ip
+
+# ICMP
+
+ICMP_TYPES = {
+    0:  'Echo Reply',
+    3:  'Destination Unreachable',
+    5:  'Redirect',
+    8:  'Echo Request',
+    11: 'Time Exceeded',
+    12: 'Parameter Problem',
+}
+
 def icmp_packet(data):
     icmp_type, code, checksum = struct.unpack('! B B H', data[:4])
-    return icmp_type, code, checksum, data[4:]
+    type_str = ICMP_TYPES.get(icmp_type, f'Type {icmp_type}')
+    return icmp_type, type_str, code, checksum, data[4:]
 
-# Unpack TCP Segment
+# ICMPv6
+
+ICMPV6_TYPES = {
+    1:   'Destination Unreachable',
+    2:   'Packet Too Big',
+    3:   'Time Exceeded',
+    4:   'Parameter Problem',
+    128: 'Echo Request',
+    129: 'Echo Reply',
+    133: 'Router Solicitation',
+    134: 'Router Advertisement',
+    135: 'Neighbor Solicitation',
+    136: 'Neighbor Advertisement',
+}
+
+def icmpv6_packet(data):
+    icmp_type, code, checksum = struct.unpack('! B B H', data[:4])
+    type_str = ICMPV6_TYPES.get(icmp_type, f'Type {icmp_type}')
+    return icmp_type, type_str, code, checksum, data[4:]
+
+# TCP
+
 def tcp_segment(data):
-    srcPort, destPort, seqNum, ackNum, offset_reserved_flags = struct.unpack('! H H L L H', data[:14])
-    offset = (offset_reserved_flags >> 12) * 4
-    return srcPort, destPort, seqNum, ackNum, offset_reserved_flags, data[offset:]
+    src_port, dst_port, seq, ack, offset_flags = struct.unpack('! H H L L H', data[:14])
+    offset = (offset_flags >> 12) * 4
+    flags = {
+        'URG': bool(offset_flags & 0x020),
+        'ACK': bool(offset_flags & 0x010),
+        'PSH': bool(offset_flags & 0x008),
+        'RST': bool(offset_flags & 0x004),
+        'SYN': bool(offset_flags & 0x002),
+        'FIN': bool(offset_flags & 0x001),
+    }
+    flag_str = ' '.join(f for f, v in flags.items() if v) or 'NONE'
+    return src_port, dst_port, seq, ack, flag_str, data[offset:]
 
-# Unpack UDP Segment
+# UDP
+
 def udp_segment(data):
-    src_port, dest_port, udp_length = struct.unpack('! H H H', data[:6])
-    return src_port, dest_port, udp_length, data[6:]
+    src_port, dst_port, length = struct.unpack('! H H H', data[:6])
+    return src_port, dst_port, length, data[8:]
 
-# Format multi-line data
-def format_multi_line(prefix, string, size=80):
+# HELPERS
+
+def fmt(prefix, data, size=80):
     size -= len(prefix)
-    if isinstance(string, bytes):
-        string = ''.join(r'\x{:02x}'.format(byte) for byte in string)
+    if isinstance(data, bytes):
+        s = ''.join(r'\x{:02x}'.format(b) for b in data)
         if size % 2:
             size -= 1
-    return '\n'.join([prefix + line for line in textwrap.wrap(string, size)])
+    else:
+        s = data
+    return '\n'.join(prefix + line for line in textwrap.wrap(s, size))
+
+def handle_transport(proto, data, indent='\t\t'):
+    # ICMP
+    if proto == 1:
+        icmp_type, type_str, code, checksum, payload = icmp_packet(data)
+        print(f'{indent}- ICMP:')
+        print(f'{indent}\t- Type: {icmp_type} ({type_str}), Code: {code}, Checksum: {checksum}')
+        if payload:
+            print(f'{indent}\t- Data:')
+            print(fmt(indent + '\t\t', payload))
+    # TCP
+    elif proto == 6:
+        src_port, dst_port, seq, ack, flags, payload = tcp_segment(data)
+        print(f'{indent}- TCP Segment:')
+        print(f'{indent}\t- Src Port: {src_port}  ->  Dst Port: {dst_port}')
+        print(f'{indent}\t- Seq: {seq}, Ack: {ack}')
+        print(f'{indent}\t- Flags: [{flags}]')
+        if payload:
+            print(f'{indent}\t- Data:')
+            print(fmt(indent + '\t\t', payload))
+    # UDP
+    elif proto == 17:
+        src_port, dst_port, length, payload = udp_segment(data)
+        print(f'{indent}- UDP Segment:')
+        print(f'{indent}\t- Src Port: {src_port}  ->  Dst Port: {dst_port}, Length: {length}')
+        if payload:
+            print(f'{indent}\t- Data:')
+            print(fmt(indent + '\t\t', payload))
+    # ICMPv6
+    elif proto == 58:
+        icmp_type, type_str, code, checksum, payload = icmpv6_packet(data)
+        print(f'{indent}- ICMPv6:')
+        print(f'{indent}\t- Type: {icmp_type} ({type_str}), Code: {code}, Checksum: {checksum}')
+        if payload:
+            print(f'{indent}\t- Data:')
+            print(fmt(indent + '\t\t', payload))
+    else:
+        print(f'{indent}- Protocol {proto}: (unsupported, {len(data)} bytes)')
+
+# MAIN
 
 def main():
-    mySocket = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(3))
+    print("Packet Sniffer Started -- Press Ctrl+C to stop\n")
+    sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(3))
 
-    while True:
-        raw_data, addr = mySocket.recvfrom(65536)
-        destinationMAC, sourceMAC, ethernetProtocol, data = ethernetFrame(raw_data)
-        print('\nEthernet Frame:')
-        print(f'Destination: {destinationMAC}, Source: {sourceMAC}, Protocol: {ethernetProtocol}')
-        
-        # IPv4
-        if ethernetProtocol == 8:
-            (version, header_length, ttl, proto, srcIP, destIP, data) = ipv4_packet(data)
-            print(f'\t- IPv4 Packet:')
-            print(f'\t\t- Version: {version}, Header Length: {header_length}, TTL: {ttl}')
-            print(f'Protocol: {proto}, Source: {srcIP}, Destination: {destIP}')
+    try:
+        while True:
+            raw, _ = sock.recvfrom(65536)
+            dst_mac, src_mac, eth_proto, data = ethernet_frame(raw)
 
-            # ICMP
-            if proto == 1:
-                icmp_type, code, checksum, data = icmp_packet(data)
-                print(f'\t- ICMP Packet:')
-                print(f'\t\t- Type: {icmp_type}, Code: {code}, Checksum: {checksum}')
-                print(f'\t\t- Data:')
-                print(format_multi_line('\t\t\t', data))
-            
-            # TCP
-            elif proto == 6:
-                srcPort, destPort, seqNum, ackNum, offset_reserved_flags, data = tcp_segment(data)
-                print(f'\t- TCP Segment:')
-                print(f'\t\t- Source Port: {srcPort}, Destination Port: {destPort}')
-                print(f'\t\t- Sequence: {seqNum}, Acknowledgment: {ackNum}')
-                print(f'\t\t- Flags: {offset_reserved_flags}')
-                print(f'\t\t- Data:')
-                print(format_multi_line('\t\t\t', data))
+            print('=' * 70)
+            print(f'[Ethernet]  {src_mac}  ->  {dst_mac}')
 
-            # UDP
-            elif proto == 17:
-                src_port, dest_port, udp_length, data = udp_segment(data)
-                print(f'\t- UDP Segment:')
-                print(f'\t\t- Source Port: {src_port}, Destination Port: {dest_port}, UDP Length: {udp_length}')
-                print(f'\t\t- Data:')
-                print(format_multi_line('\t\t\t', data))
-        
-        else:
-            print(f'Other Ethernet Protocol: {ethernetProtocol}')
+            # IPv4
+            if eth_proto == 0x0800:
+                version, ihl, ttl, proto, src_ip, dst_ip, data = ipv4_packet(data)
+                print(f'\t[IPv4]  {src_ip}  ->  {dst_ip}')
+                print(f'\t\tVersion: {version}  |  TTL: {ttl}  |  Header: {ihl}B  |  Protocol: {proto}')
+                handle_transport(proto, data)
 
-# Entry Point
+            # IPv6
+            elif eth_proto == 0x86DD:
+                version, tc, flow, plen, next_hdr, hop, src_ip, dst_ip, data = ipv6_packet(data)
+                print(f'\t[IPv6]  {src_ip}  ->  {dst_ip}')
+                print(f'\t\tVersion: {version}  |  Hop Limit: {hop}  |  Flow: {flow}  |  Next Header: {next_hdr}')
+                handle_transport(next_hdr, data)
+
+            # ARP
+            elif eth_proto == 0x0806:
+                op, s_mac, s_ip, t_mac, t_ip = arp_packet(data)
+                print(f'\t[ARP]  Operation: {op}')
+                print(f'\t\tSender: {s_mac}  ({s_ip})')
+                print(f'\t\tTarget: {t_mac}  ({t_ip})')
+
+            else:
+                print(f'\t[Other]  EtherType: 0x{eth_proto:04x}  ({len(data)} bytes)')
+
+    except KeyboardInterrupt:
+        print("\n\n[!] Sniffer stopped.")
+
 if __name__ == "__main__":
     main()
